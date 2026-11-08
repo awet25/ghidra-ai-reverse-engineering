@@ -43,6 +43,7 @@ final class GhidraAIPanel extends JPanel {
     private final JList<Function> functionList = new JList<>(functionListModel);
     private final JTextField filterField = new JTextField();
     private final JButton refreshButton = new JButton("Refresh");
+    private final JLabel functionCount = new JLabel("No program open.");
     private final JCheckBox followLocation = new JCheckBox("Follow CodeBrowser location");
     private final JLabel functionLabel = new JLabel("None");
     private final JLabel addressLabel = new JLabel(" ");
@@ -105,6 +106,10 @@ final class GhidraAIPanel extends JPanel {
         rootScroll.setPreferredSize(new Dimension(540, 160));
         rootScroll.setMinimumSize(new Dimension(120, 70));
         JPanel roots = section("Root functions");
+        functionCount.setName("rootFunctionCount");
+        functionCount.setToolTipText("All internal functions currently defined in the program; " +
+            "the name filter controls which entries are listed. External functions are excluded.");
+        roots.add(functionCount, BorderLayout.NORTH);
         roots.add(rootScroll, BorderLayout.CENTER);
         followLocation.setName("followCodeBrowser");
         followLocation.addActionListener(event -> {
@@ -264,6 +269,8 @@ final class GhidraAIPanel extends JPanel {
         finally {
             updatingFunctionList = false;
         }
+        functionCount.setText(program == null ? "No program open." :
+            "Listed " + functionListModel.size() + " of " + functions.size() + " internal functions");
         setSelectedFunction(functionList.getSelectedValue());
     }
 

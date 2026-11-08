@@ -105,6 +105,11 @@ token counting; adjust it together with the context/output settings.
    The list refreshes automatically as Ghidra adds, removes, or renames functions.
    Use **Refresh** to reload it manually; your filter and available root selection
    are preserved.
+   **Listed X of Y internal functions** shows how many entries match the filter
+   out of all internal functions in the latest refresh. Clear the filter to list
+   all Y entries and scroll to reach them. External/imported function definitions
+   are excluded; this count does not establish that Ghidra has discovered every
+   function in the binary.
 3. Optionally check up to five entries in **Supporting Functions**. Nothing is
    preselected; changing the root or program clears previous choices.
 4. Click **Analyze Function**. The button is disabled while analysis runs.

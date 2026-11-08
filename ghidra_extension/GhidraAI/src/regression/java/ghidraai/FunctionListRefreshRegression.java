@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -68,6 +69,20 @@ public final class FunctionListRefreshRegression {
                 "Showing the panel again must preserve the selected root");
             require(filter.getText().equals("existing"), "Showing again must preserve the filter");
             require(alreadyOpen.listeners.size() == 1, "Showing again must not duplicate listeners");
+
+            // A long list must retain every entry, even though only a few rows fit on screen.
+            for (int i = 0; i < 999; i++) {
+                alreadyOpen.functions.add(new FunctionFixture("bulk_" + i).function);
+            }
+            panel.refreshFunctions();
+            JLabel count = (JLabel) find(panel, "rootFunctionCount");
+            require(roots.getModel().getSize() == 1, "The active name filter must still apply");
+            require(count.getText().equals("Listed 1 of 1000 internal functions"),
+                "Count must distinguish filtered entries from the total");
+            filter.setText("");
+            require(roots.getModel().getSize() == 1000, "The root list must not cap its entries");
+            require(count.getText().equals("Listed 1000 of 1000 internal functions"),
+                "Clearing the filter must show the full list count");
 
             panel.setProgram(first.program);
             require(roots.getModel().getSize() == 0, "Program should initially have no functions");
