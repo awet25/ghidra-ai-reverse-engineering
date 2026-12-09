@@ -1,10 +1,29 @@
 # Python virtual environment
 .venv/
+venv/
 
 # Python cache
 __pycache__/
 *.pyc
 *.pyo
+
+# Test, coverage, and tool caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.tox/
+.nox/
+.cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+coverage-html/
+test-results/
+/report.html
+/unit-report.html
+/system-report.html
 
 # IDE
 .vscode/
@@ -21,6 +40,10 @@ build/
 
 # Environment/secrets
 .env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
 
 # AI model files - do not commit huge models
 *.gguf
@@ -32,7 +55,25 @@ build/
 
 # Local scratch directories and logs
 tmp*/
+temp/
 *.log
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*~
+
+# Local presentations and generated output
+/.presentation-build/
+/presentation/
+/presentations/
+/output/
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+desktop.ini
 
 # IDE Java output
 /ghidra_extension/GhidraAI/bin/

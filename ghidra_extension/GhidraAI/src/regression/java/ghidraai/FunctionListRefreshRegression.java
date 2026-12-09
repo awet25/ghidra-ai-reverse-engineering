@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import javax.swing.JButton;
+import javax.swing.JLabel;
 import javax.swing.JList;
 import javax.swing.JTextField;
 import javax.swing.SwingUtilities;
@@ -69,6 +70,20 @@ public final class FunctionListRefreshRegression {
                 "Showing the panel again must preserve the selected root");
             require(filter.getText().equals("existing"), "Showing again must preserve the filter");
             require(alreadyOpen.listeners.size() == 1, "Showing again must not duplicate listeners");
+
+            // A long list must retain every entry, even though only a few rows fit on screen.
+            for (int i = 0; i < 999; i++) {
+                alreadyOpen.functions.add(new FunctionFixture("bulk_" + i).function);
+            }
+            panel.refreshFunctions();
+            JLabel count = (JLabel) find(panel, "rootFunctionCount");
+            require(roots.getModel().getSize() == 1, "The active name filter must still apply");
+            require(count.getText().equals("Listed 1 of 1000 internal functions"),
+                "Count must distinguish filtered entries from the total");
+            filter.setText("");
+            require(roots.getModel().getSize() == 1000, "The root list must not cap its entries");
+            require(count.getText().equals("Listed 1000 of 1000 internal functions"),
+                "Clearing the filter must show the full list count");
 
             panel.setProgram(first.program);
             require(roots.getModel().getSize() == 0, "Program should initially have no functions");
@@ -170,11 +185,22 @@ public final class FunctionListRefreshRegression {
 
         AnalysisOutputFormatter.FormattedResult result = AnalysisOutputFormatter.present(output);
         require(result.status().equals("Analysis complete."),
-            "A complete four-section Markdown report must be accepted");
+            "A complete four-section report must be accepted");
         require(result.html().contains("<h3>Vulnerability Classification</h3>"),
             "The new report headings must be displayed");
         require(result.html().contains("<pre>buffer[index] = value;</pre>"),
             "Vulnerable code must retain its formatting");
+
+        AnalysisOutputFormatter.FormattedResult rejected = AnalysisOutputFormatter.present(
+            "AI analysis failed:\nAI report contains unsupported CVE identifiers; the report was rejected.");
+        require(rejected.status().equals("Analysis failed."),
+            "A source-check failure must not look like a completed report");
+        require(rejected.html().contains("failed source checks"),
+            "Source-check failures must have a readable user-facing explanation");
+        AnalysisOutputFormatter.FormattedResult incomplete = AnalysisOutputFormatter.present(
+            "AI analysis failed:\nAI structured report is not complete valid JSON.");
+        require(incomplete.html().contains("did not match the four-section report"),
+            "Malformed structured reports must have a readable user-facing explanation");
     }
 
     private static void awaitUi(BooleanSupplier condition) throws Exception {

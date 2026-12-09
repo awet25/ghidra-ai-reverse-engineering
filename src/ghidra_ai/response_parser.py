@@ -1,6 +1,12 @@
+import json
 import re
 
 from .models import AnalysisResult
+from .report_contract import REPORT_LIMITS, implementation_bodies
+
+
+class ReportValidationError(ValueError):
+    """A model report failed structural or source-grounding checks."""
 
 
 class IncompleteReportError(ValueError):
@@ -36,7 +42,78 @@ class ResponseParser:
         ),
     )
 
-    def parse(self, response):
+    def parse(self, response, *, source_catalog=None):
+        if isinstance(response, str) and response.lstrip().startswith(("{", "[")):
+            result = self._parse_json(response)
+            structured = True
+        else:
+            # Retain historical Markdown parsing for saved reports and callers.
+            # Production requests use the JSON schema; fragments are never joined.
+            result = self._parse_markdown(response)
+            structured = False
+        self._validate_grounding(result, source_catalog, structured=structured)
+        return result
+
+    def _parse_json(self, response):
+        def unique_fields(pairs):
+            fields = {}
+            for key, value in pairs:
+                if key in fields:
+                    raise ReportValidationError(f"AI structured report has duplicate field '{key}'.")
+                fields[key] = value
+            return fields
+
+        try:
+            data = json.loads(response, object_pairs_hook=unique_fields)
+        except json.JSONDecodeError as error:
+            raise ReportValidationError("AI structured report is not complete valid JSON.") from error
+        if not isinstance(data, dict) or set(data) != set(REPORT_LIMITS):
+            raise ReportValidationError("AI structured report must contain exactly the four report fields.")
+        for field, limit in REPORT_LIMITS.items():
+            value = data[field]
+            if not isinstance(value, str) or not value.strip():
+                raise ReportValidationError(f"AI structured report field '{field}' must be a non-empty string.")
+            if len(value) > limit:
+                raise ReportValidationError(f"AI structured report field '{field}' exceeds {limit} characters.")
+        if re.search(r"[{}\x60\n\r]", data["remediation_patch_verification"]):
+            raise ReportValidationError("AI structured report remediation must be a prose paragraph without replacement code.")
+        classification = data["vulnerability_classification"]
+        if not classification.startswith(("Potential vulnerability:", "No vulnerability established.",
+                                          "Insufficient context:")):
+            raise ReportValidationError("AI structured report is missing an explicit assessment status.")
+        for prefix in ("Potential vulnerability:", "Insufficient context:"):
+            if classification.startswith(prefix) and not classification[len(prefix):].strip():
+                raise ReportValidationError("AI structured report assessment must explain its finding or missing context.")
+        return AnalysisResult(**data)
+
+    def _validate_grounding(self, result, source_catalog, *, structured):
+        text = "\n".join(getattr(result, field) for field in REPORT_LIMITS)
+        if re.search(r"\bCVSS\b", text, re.I):
+            raise ReportValidationError("AI report contains unsupported CVSS scoring; the report was rejected.")
+        if source_catalog is None:
+            return
+        supplied = "\n".join(source_catalog.values())
+        cve_pattern = r"\bCVE-\d{4}-\d{4,}\b"
+        invented = ({value.upper() for value in re.findall(cve_pattern, text, re.I)}
+                    - {value.upper() for value in re.findall(cve_pattern, supplied, re.I)})
+        if invented:
+            raise ReportValidationError("AI report contains unsupported CVE identifiers; the report was rejected.")
+        if not structured:
+            return
+        snippet = result.vulnerable_code_isolation.strip()
+        if not result.vulnerability_classification.startswith("Potential vulnerability:"):
+            if snippet != "Not applicable.":
+                raise ReportValidationError("AI report quotes vulnerable code without an established finding.")
+            return
+        # Check only implementation bodies, not names, strings or call metadata.
+        # A verbatim quote proves source membership, not the correctness of a claim.
+        implementations = implementation_bodies(source_catalog)
+        source_lines = {line.strip() for code in implementations for line in code.splitlines()
+                        if line.strip()}
+        if snippet not in source_lines:
+            raise ReportValidationError("AI report contains unsupported code; its quotation is not in the supplied implementations.")
+
+    def _parse_markdown(self, response):
         if not isinstance(response, str):
             raise ValueError("AI response must be a four-section Markdown report.")
 
