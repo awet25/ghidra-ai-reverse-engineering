@@ -185,11 +185,22 @@ public final class FunctionListRefreshRegression {
 
         AnalysisOutputFormatter.FormattedResult result = AnalysisOutputFormatter.present(output);
         require(result.status().equals("Analysis complete."),
-            "A complete four-section Markdown report must be accepted");
+            "A complete four-section report must be accepted");
         require(result.html().contains("<h3>Vulnerability Classification</h3>"),
             "The new report headings must be displayed");
         require(result.html().contains("<pre>buffer[index] = value;</pre>"),
             "Vulnerable code must retain its formatting");
+
+        AnalysisOutputFormatter.FormattedResult rejected = AnalysisOutputFormatter.present(
+            "AI analysis failed:\nAI report contains unsupported CVE identifiers; the report was rejected.");
+        require(rejected.status().equals("Analysis failed."),
+            "A source-check failure must not look like a completed report");
+        require(rejected.html().contains("failed source checks"),
+            "Source-check failures must have a readable user-facing explanation");
+        AnalysisOutputFormatter.FormattedResult incomplete = AnalysisOutputFormatter.present(
+            "AI analysis failed:\nAI structured report is not complete valid JSON.");
+        require(incomplete.html().contains("did not match the four-section report"),
+            "Malformed structured reports must have a readable user-facing explanation");
     }
 
     private static void awaitUi(BooleanSupplier condition) throws Exception {

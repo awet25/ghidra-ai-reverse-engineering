@@ -13,7 +13,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = [
-    "pytest>=7"
+    "pytest>=7",
+    "coverage>=7"
 ]
 
 [tool.setuptools.packages.find]
@@ -24,4 +25,13 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "integration: requires a local Ollama model",
+    "system: requires a compiler, Ghidra, and optionally local Ollama",
+    "model_accuracy: opt-in live-model evaluation; failures measure model conclusions",
 ]
+
+[tool.coverage.run]
+source = ["ghidra_ai"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true

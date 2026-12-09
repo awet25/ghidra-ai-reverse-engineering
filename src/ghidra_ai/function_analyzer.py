@@ -4,9 +4,9 @@ from dataclasses import replace
 from .context_extractor import ContextExtractor
 from .prompt_builder import PromptBuilder
 from .ai_service import AIService
-from .response_parser import IncompleteReportError, ResponseParser
+from .response_parser import ResponseParser
 from .analysis_verifier import AnalysisVerifier
-from .ai_service import CONTINUATION_SYSTEM_PROMPT
+from .report_contract import report_schema_for_sources
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -59,21 +59,9 @@ class FunctionAnalyzer:
                     logger.warning("Supporting context %s: %s", support.address, reason)
         built=self._build_bounded_prompt(context)
         self.last_source_catalog=built.source_catalog
-        response=self.ai_service.analyze(built.prompt)
-        try:
-            analysis=self.response_parser.parse(response)
-        except IncompleteReportError as error:
-            continuation_prompt = (
-                f"{built.prompt}\n\n"
-                "PARTIAL REPORT (already generated; do not repeat):\n"
-                f"{response}\n\n"
-                "Continue with only these missing trailing sections, in order:\n"
-                + "\n".join(f"### {heading}" for heading in error.missing_headings)
-            )
-            continuation = self.ai_service.analyze(
-                continuation_prompt, system_prompt=CONTINUATION_SYSTEM_PROMPT
-            )
-            analysis=self.response_parser.parse(f"{response.rstrip()}\n\n{continuation}")
+        response=self.ai_service.analyze(
+            built.prompt, response_schema=report_schema_for_sources(built.source_catalog))
+        analysis=self.response_parser.parse(response, source_catalog=built.source_catalog)
         if not verify:
             return analysis
 

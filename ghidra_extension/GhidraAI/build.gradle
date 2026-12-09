@@ -32,6 +32,20 @@ sourceSets {
     }
 }
 
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+
+tasks.named('test') {
+    useJUnit()
+    systemProperty 'java.awt.headless', 'true'
+    testLogging { events 'failed', 'skipped' }
+}
+
 tasks.register('functionListRegression', JavaExec) {
     group = 'verification'
     description = 'Checks delayed function discovery and UI listener lifecycle without a GUI.'

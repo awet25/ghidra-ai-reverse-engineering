@@ -24,9 +24,9 @@ final class AnalysisOutputFormatter {
         if (output == null || output.isBlank()) {
             return error("Analysis returned no result. See the Ghidra console for details.");
         }
-        List<String> lines = output.lines().map(String::strip).toList();
+        List<String> lines = output.lines().toList();
         for (int index = 0; index < lines.size(); index++) {
-            String line = lines.get(index);
+            String line = lines.get(index).strip();
             if (line.equals("Analysis cancelled.")) {
                 return new FormattedResult(message("Analysis cancelled."), "Analysis cancelled.");
             }
@@ -45,7 +45,7 @@ final class AnalysisOutputFormatter {
                 return error(FAILURE);
             }
         }
-        if (!lines.contains("===== ANALYSIS RESULT =====")) {
+        if (lines.stream().noneMatch(line -> line.strip().equals("===== ANALYSIS RESULT ====="))) {
             return error("No complete analysis result was received. See the Ghidra console for details.");
         }
 
@@ -53,7 +53,8 @@ final class AnalysisOutputFormatter {
         String current = null;
         String program = null;
         boolean resultStarted = false;
-        for (String line : lines) {
+        for (String rawLine : lines) {
+            String line = rawLine.strip();
             if (line.equals("===== ANALYSIS RESULT =====")) {
                 resultStarted = true;
                 current = null;
@@ -78,7 +79,7 @@ final class AnalysisOutputFormatter {
                 sections.put(current, new ArrayList<>());
             }
             else if (current != null && !isDebugLine(line)) {
-                sections.get(current).add(line);
+                sections.get(current).add(current.equals("Vulnerable Code Isolation") ? rawLine : line);
             }
         }
         if (!sections.keySet().containsAll(HEADINGS)) {
@@ -126,11 +127,16 @@ final class AnalysisOutputFormatter {
             return "Start Ghidra with PyGhidra to run the analysis script.";
         }
         if (lower.contains("four-section markdown report") ||
+                lower.contains("structured report") ||
                 lower.contains("required report heading") ||
                 lower.contains("duplicate report heading") ||
                 lower.contains("report headings are out of order") ||
                 lower.contains("ai response section")) {
             return "The model response was incomplete or did not match the four-section report. Try again.";
+        }
+        if (lower.contains("unsupported") || lower.contains("code quotation") ||
+                lower.contains("without an established finding")) {
+            return "The model report failed source checks and was rejected. Review the supplied context and try again.";
         }
         if (lower.contains("output limit") || lower.contains("output-token limit")) {
             return "The model response reached its output limit. Reduce the report or increase num_predict.";

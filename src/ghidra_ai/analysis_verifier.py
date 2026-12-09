@@ -8,6 +8,7 @@ from time import monotonic
 
 from .models import AnalysisResult, AnalysisVerificationResult, PromptBuildResult
 from .response_parser import ResponseParser
+from .report_contract import REPORT_INSTRUCTIONS, REPORT_PROMPT_SCHEMA, report_schema_for_sources
 
 
 class AnalysisVerifier:
@@ -48,13 +49,7 @@ the draft; do not preserve a claim merely because the draft says it or cites an 
   is not a direct root operation. If demonstrated by a root call relationship and
   supplied helper code, say "The root invokes supporting function <supplied ID>,
   whose implementation ...". Direct root effects require evidence in R0 itself.
-When correcting a section, retain its heading and order. Return only the four
-Markdown headings and their contents, with no JSON, code fence, preamble, or extra
-sections:
-### 1. Vulnerability Classification
-### 2. Vulnerable Code Isolation
-### 3. Root Cause & Impact Analysis
-### 4. Remediation & Patch Verification'''
+''' + REPORT_INSTRUCTIONS + "\nRESPONSE JSON SCHEMA:\n" + json.dumps(REPORT_PROMPT_SCHEMA)
 
     def verify(self, built: PromptBuildResult, draft: AnalysisResult,
                monitor=None) -> AnalysisVerificationResult:
@@ -63,10 +58,13 @@ sections:
             monitor.checkCancelled()
         start = monotonic()
         try:
-            result.raw_response = self.ai_service.analyze(self.build_prompt(built, draft))
+            result.raw_response = self.ai_service.analyze(
+                self.build_prompt(built, draft),
+                response_schema=report_schema_for_sources(built.source_catalog))
             if monitor is not None:
                 monitor.checkCancelled()
-            result.verified_result = self.response_parser.parse(result.raw_response)
+            result.verified_result = self.response_parser.parse(
+                result.raw_response, source_catalog=built.source_catalog)
             result.status = "completed"
         except Exception as error:
             if monitor is not None:

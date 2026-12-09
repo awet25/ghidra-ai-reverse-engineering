@@ -2,6 +2,7 @@ import pytest
 import requests
 
 from ghidra_ai.ai_service import AIService, REPORT_SYSTEM_PROMPT
+from ghidra_ai.report_contract import REPORT_SCHEMA
 
 
 class FakeResponse:
@@ -13,6 +14,12 @@ class FakeResponse:
 
     def json(self):
         return self.data
+
+
+def test_model_override_is_explicit_and_configurable(monkeypatch):
+    monkeypatch.setenv("GHIDRA_AI_MODEL", "evaluation-model")
+    assert AIService().model == "evaluation-model"
+    assert AIService(model="chosen-model").model == "chosen-model"
 
 
 def test_analyze_sends_ollama_payload_and_records_diagnostics(monkeypatch):
@@ -56,9 +63,10 @@ No remediation is indicated by the supplied context."""
         {
             "model": "local-model",
             "system": REPORT_SYSTEM_PROMPT,
+            "format": REPORT_SCHEMA,
             "prompt": "analyze this function",
             "stream": False,
-            "options": {"num_ctx": 2048, "num_predict": 256},
+            "options": {"num_ctx": 2048, "num_predict": 256, "temperature": 0},
         },
         30,
     )]
@@ -129,7 +137,7 @@ def test_analyze_surfaces_ollama_output_limit(monkeypatch):
             "eval_count": 1024,
         }),
     )
-    service = AIService()
+    service = AIService(num_predict=1024)
 
     with pytest.raises(ValueError, match="reached the 1024-token output limit"):
         service.analyze("prompt")

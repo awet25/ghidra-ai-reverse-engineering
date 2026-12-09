@@ -1,4 +1,5 @@
 import importlib
+import json
 import sys
 import types
 from dataclasses import replace
@@ -7,7 +8,6 @@ import pytest
 
 from ghidra_ai.models import FunctionContext, SupportingFunctionContext
 from ghidra_ai.prompt_builder import PromptBuilder
-from ghidra_ai.ai_service import CONTINUATION_SYSTEM_PROMPT
 from ghidra_ai.response_parser import ResponseParser
 
 
@@ -30,22 +30,17 @@ FunctionAnalyzer = _load_analyzer_without_ghidra()
 
 
 def _analysis_response(
-    classification="No vulnerability identified.",
-    code="No vulnerable code identified.",
+    classification="No vulnerability established.",
+    code="Not applicable.",
     cause="The available root implementation does not show a vulnerability.",
     remediation="No patch is indicated by the available context.",
 ):
-    return f"""### 1. Vulnerability Classification
-{classification}
-
-### 2. Vulnerable Code Isolation
-{code}
-
-### 3. Root Cause & Impact Analysis
-{cause}
-
-### 4. Remediation & Patch Verification
-{remediation}"""
+    return json.dumps({
+        "vulnerability_classification": classification,
+        "vulnerable_code_isolation": code,
+        "root_cause_impact_analysis": cause,
+        "remediation_patch_verification": remediation,
+    })
 
 
 def _analyzer_for_context(context, *, max_prompt_chars=30000):
@@ -78,7 +73,7 @@ class FakeAIService:
             responses if responses is not None else [_analysis_response()]
         )
 
-    def analyze(self, prompt, *, system_prompt=None):
+    def analyze(self, prompt, *, system_prompt=None, response_schema=None):
         self.prompts.append(prompt)
         self.system_prompts.append(system_prompt)
         if not self.responses:
@@ -96,43 +91,35 @@ def test_analyze_makes_one_model_request_and_returns_parsed_result():
 
     result = analyzer.analyze(function=object(), monitor=None)
 
-    assert result.vulnerability_classification == "No vulnerability identified."
+    assert result.vulnerability_classification == "No vulnerability established."
     assert len(analyzer.ai_service.prompts) == 1
     assert analyzer.last_source_catalog["R0"]
     assert analyzer.last_evidence_validation is None
 
 
-def test_analyze_continues_once_when_only_trailing_sections_are_missing():
+def test_analyze_rejects_an_invented_cve_before_returning_a_report():
+    analyzer = _analyzer_for_context(FunctionContext(
+        name="root", address="1000", decompiled_code="return 0;"))
+    analyzer.ai_service = FakeAIService([_analysis_response(
+        classification="No vulnerability established. CVE-2018-7395.")])
+    with pytest.raises(ValueError, match="unsupported CVE"):
+        analyzer.analyze(function=object(), monitor=None)
+    assert len(analyzer.ai_service.prompts) == 1
+
+
+def test_analyze_rejects_truncated_json_without_joining_a_second_response():
     context = FunctionContext(
         name="FUN_root",
         address="1000",
         decompiled_code="root implementation",
     )
     analyzer = _analyzer_for_context(context)
-    partial = """### 1. Vulnerability Classification
-No vulnerability identified.
+    analyzer.ai_service = FakeAIService([_analysis_response()[:-1], _analysis_response()])
 
-### 2. Vulnerable Code Isolation
-No vulnerable code identified.
+    with pytest.raises(ValueError, match="not complete valid JSON"):
+        analyzer.analyze(function=object(), monitor=None)
 
-### 3. Root Cause & Impact Analysis
-The available root implementation does not show a vulnerability."""
-    analyzer.ai_service = FakeAIService([
-        partial,
-        """### 4. Remediation & Patch Verification
-No patch is indicated by the available context.""",
-    ])
-
-    result = analyzer.analyze(function=object(), monitor=None)
-
-    assert result.remediation_patch_verification == (
-        "No patch is indicated by the available context."
-    )
-    assert len(analyzer.ai_service.prompts) == 2
-    assert "PARTIAL REPORT (already generated; do not repeat)" in (
-        analyzer.ai_service.prompts[1]
-    )
-    assert analyzer.ai_service.system_prompts == [None, CONTINUATION_SYSTEM_PROMPT]
+    assert len(analyzer.ai_service.prompts) == 1
 
 
 def test_analyze_does_not_continue_non_partial_malformed_responses():
@@ -158,13 +145,13 @@ def test_analyze_verifies_the_draft_when_requested():
     )
     analyzer = _analyzer_for_context(context)
     analyzer.ai_service = FakeAIService([
-        _analysis_response(classification="Draft classification."),
-        _analysis_response(classification="Verified classification."),
+        _analysis_response(classification="Insufficient context: draft classification."),
+        _analysis_response(classification="No vulnerability established. Reviewed supplied context."),
     ])
 
     result = analyzer.analyze(function=object(), monitor=None, verify=True)
 
-    assert result.vulnerability_classification == "Verified classification."
+    assert result.vulnerability_classification == "No vulnerability established. Reviewed supplied context."
     assert analyzer.last_verification.status == "completed"
     assert len(analyzer.ai_service.prompts) == 2
     assert "SOURCE CATALOG" in analyzer.ai_service.prompts[1]
@@ -178,13 +165,13 @@ def test_analyze_returns_draft_when_verification_fails():
     )
     analyzer = _analyzer_for_context(context)
     analyzer.ai_service = FakeAIService([
-        _analysis_response(classification="Draft classification."),
+        _analysis_response(classification="Insufficient context: draft classification."),
         "not a report",
     ])
 
     result = analyzer.analyze(function=object(), monitor=None, verify=True)
 
-    assert result.vulnerability_classification == "Draft classification."
+    assert result.vulnerability_classification == "Insufficient context: draft classification."
     assert analyzer.last_verification.status == "unavailable"
     assert analyzer.last_verification.failure.startswith("ValueError:")
 
@@ -205,13 +192,13 @@ Potentially relevant code.
 The remediation section is missing."""
     analyzer = _analyzer_for_context(context)
     analyzer.ai_service = FakeAIService([
-        _analysis_response(classification="Draft classification."),
+        _analysis_response(classification="Insufficient context: draft classification."),
         incomplete_report,
     ])
 
     result = analyzer.analyze(function=object(), monitor=None, verify=True)
 
-    assert result.vulnerability_classification == "Draft classification."
+    assert result.vulnerability_classification == "Insufficient context: draft classification."
     assert analyzer.last_verification.status == "unavailable"
     assert analyzer.last_verification.failure is not None
     assert "Remediation & Patch Verification" in analyzer.last_verification.failure
@@ -351,3 +338,37 @@ def test_constructor_rejects_nonpositive_or_boolean_prompt_budgets():
     for budget in (0, -1, True):
         with pytest.raises(ValueError, match="positive integer"):
             FunctionAnalyzer(program=object(), max_prompt_chars=budget)
+
+
+def test_analyzer_owns_and_closes_its_extractor(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    program = object()
+    extractor = SimpleNamespace(close=Mock())
+    factory = Mock(return_value=extractor)
+    monkeypatch.setitem(FunctionAnalyzer.__init__.__globals__, "ContextExtractor", factory)
+    analyzer = FunctionAnalyzer(program)
+    factory.assert_called_once_with(program)
+    assert analyzer.last_source_catalog == {}
+    analyzer.close()
+    extractor.close.assert_called_once()
+
+
+def test_explicit_support_generator_is_snapshotted_once_and_incomplete_metadata_is_preserved():
+    context = FunctionContext("root", "1000", "return 1;", supporting_functions=[
+        SupportingFunctionContext("helper", "2000", decompiled_code="return 2;",
+                                  extraction_errors=["Referenced strings unavailable"])
+    ], supporting_selection_errors=["unrelated selection skipped"])
+    analyzer = _analyzer_for_context(context)
+    requested = [object(), object()]
+    extracted = []
+    def extract(function, monitor, supporting_functions=None):
+        extracted.extend(supporting_functions)
+        assert isinstance(supporting_functions, list)
+        return context
+    analyzer.extractor.extract = extract
+    analyzer.analyze(object(), None, supporting_functions=(item for item in requested))
+    assert extracted == requested
+    assert "Incomplete extraction: yes" in analyzer.last_source_catalog["S1"]
+    assert "Referenced strings unavailable" in analyzer.last_source_catalog["S1"]

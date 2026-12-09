@@ -7,8 +7,12 @@ review generated claims against the supplied code and evidence.
 ## Production workflow
 
 Java panel -> selected root + optional direct supports -> bundled Python script
--> FunctionAnalyzer -> ContextExtractor -> PromptBuilder -> one Ollama request
--> ResponseParser -> provenance validation -> formatted Java results.
+-> FunctionAnalyzer -> ContextExtractor -> PromptBuilder -> Ollama
+-> bounded JSON ResponseParser -> source checks -> four formatted Java sections.
+
+Analysis normally makes one model request. Ollama's JSON schema constrains the
+four report fields, and the parser validates them before display. Incomplete
+responses are rejected; fragments from separate requests are never concatenated.
 
 The analyst chooses every function. Up to **5 direct internal supporting functions**
 may be included. There is no automatic selection, ranking, recursive expansion,
@@ -19,7 +23,7 @@ architecture, API families, particular names, or fixed addresses.
 
 - Ghidra 12.1.3 and its required JDK (JDK 21 or newer for this release).
 - Python 3.11+ with PyGhidra and requests, installed through this project's package.
-- Ollama with Qwen2.5-Coder-7B-Instruct available under the model name `ghidra-re`.
+- Ollama with `qwen2.5-coder:7b-instruct` installed locally.
 - A Ghidra session started with PyGhidra using the Python environment containing
   this package.
 
@@ -51,6 +55,116 @@ The optional local Ollama smoke test is skipped by default; run it with
 in PowerShell, or `GHIDRA_AI_RUN_OLLAMA_SMOKE=1 python -m pytest tests/integration`
 on Linux.
 
+### Run the project test suites
+
+After installing `.[test]` and setting `GHIDRA_INSTALL_DIR`, Windows users can run:
+
+```powershell
+# Python unit tests, Java unit tests, and Java function-list regressions
+.\scripts\test-project.ps1
+
+# Also compile/import the fixture and test the installed extension end to end
+.\scripts\test-project.ps1 -System
+
+# Also call the configured Ollama model and evaluate its conclusions
+.\scripts\test-project.ps1 -LiveModel
+```
+
+The runner prints its report directory under `tmp-test-reports/run-*`. It creates
+Python unit/system JUnit XML, a Python backend coverage HTML report, and
+`coverage.xml`. With `-System`, coverage combines the unit tests with execution
+inside the separate real Ghidra process. This measures Python statements and
+branches, not Java coverage or correctness of model conclusions. The bundled
+script also has dedicated unit tests, outside the backend coverage measurement.
+
+Java uses [JUnit 4](https://junit.org/junit4/dependency-info.html). From
+`ghidra_extension/GhidraAI`, run `.\gradlew.bat check` independently
+(`./gradlew check` on Linux). Java HTML results are in
+`ghidra_extension/GhidraAI/build/reports/tests/test/index.html`, with XML in
+`build/test-results/test/` under the same extension. The existing asynchronous
+function-list regression runner also participates in `check`.
+
+| Area | Verification |
+| --- | --- |
+| Python Ollama client and report contract | Request/schema settings, HTTP and malformed-data failures, output limits, exact source quotation, unsupported CVEs/CVSS, invalid/duplicate/missing fields |
+| Context extraction | Direct callees, aliases, selection limits, bounded supporting code/strings, partial failures, cancellation, call provenance and unresolved indirect calls; real Ghidra extraction in system tests |
+| Prompting, analysis, verification and provenance | Source IDs, untrusted input preservation, prompt budgets, support snapshots, verifier fallback/cancellation, citation syntax and resource cleanup |
+| Bundled Python script | Host preconditions, support argument parsing, output sections, backend failures and decompiler cleanup |
+| Java report formatter | HTML escaping, multi-line code indentation, incomplete output, cancellation and readable error messages |
+| Java Swing panels | Root filtering, button/callback state, supporting selections and their maximum, sorted script arguments, root/program changes, pending checkbox edits, refresh and listener cleanup |
+| Java plugin/script boundary | Bundled-script lookup plus real installed Java → Python → HTTP → parser → HTML execution, including failure and pre-cancelled paths |
+| Ghidra docking adapter and task lifecycle | Manual GUI checks below; a full CodeBrowser window and background task lifecycle are not automated by this headless suite |
+
+The controlled system server returns deliberately fixed fixture data over real
+local HTTP. Those tests measure software behavior and require no Ollama process.
+They do not measure vulnerability detection. Live model conclusions have the
+separate `model_accuracy` marker; keep those assertions when evaluating models.
+Passing software tests does not resolve the model errors described below.
+
+### System tests
+
+The opt-in system suite additionally requires GCC or Clang on `PATH`,
+`GHIDRA_INSTALL_DIR`, and a freshly built extension ZIP. Build the extension using
+the instructions below before running these commands from the repository root:
+
+```powershell
+$env:GHIDRA_AI_RUN_SYSTEM = '1'
+python -m pytest tests/system -q -s
+```
+
+This compiles `tests/system/fixtures/workflow_sample.c` without executing it,
+imports it into a separate Ghidra project, and checks real decompilation,
+supporting-function selection, an unavailable endpoint, controlled HTTP success
+and error responses, prompt preflight and pre-cancellation. It executes the
+installed Java runner and bundled Python script with a local endpoint injected
+for deterministic responses; the real HTTP client, extractor, prompt builder,
+parser and Java formatter run. A child Python/JVM process isolates real Ghidra
+from the unit tests' simulated modules.
+
+To also evaluate the configured local model and the Java-to-bundled-script
+and report-formatting path, start Ollama and run:
+
+```powershell
+$env:GHIDRA_AI_RUN_LIVE_SYSTEM = '1'
+python -m pytest tests/system -q -s
+```
+
+The suite uses the newest ZIP in `ghidra_extension/GhidraAI/dist/`; set
+`GHIDRA_AI_EXTENSION_ZIP` to choose a specific ZIP. It installs that extension
+into a separate test profile. The evidence directory is printed at completion
+and contains `results.json`, `worker.log`, and the analyzed Ghidra project.
+Optionally set `GHIDRA_AI_SYSTEM_OUTPUT` to a fresh directory to retain results
+at a chosen location; Ghidra project paths cannot contain directories beginning
+with a dot.
+
+Live tests retain reports, source context, latency, and model diagnostics. Their
+text-based vulnerable/safe comparison is only an evaluation signal for this small
+fixture. Review all claims against the C fixture and decompiled code; passing
+these checks does not establish general detection accuracy or verify a patch.
+To recheck a completed run without making new model requests, set
+`GHIDRA_AI_SYSTEM_RESULTS` to that run's `results.json`, keep the same system/live
+flags enabled, and rerun `python -m pytest tests/system -q -s`. Remove that
+environment variable before collecting a new run.
+For recorded live evidence from an older harness, select only the accuracy
+checks with `python -m pytest tests/system -m model_accuracy -q -s`; this avoids
+requiring controlled-server results that the older recording did not collect.
+Set `GHIDRA_AI_SYSTEM_COVERAGE=1` to collect coverage inside the worker when using
+the direct pytest commands. The project runner configures this automatically.
+
+The automated suite does not click the desktop UI. Complete these manual system
+checks for the docking provider and background-task lifecycle:
+
+1. Open an already analyzed binary, enable/open the AI panel, and confirm its
+   functions load. Toggle Follow CodeBrowser location and move between functions.
+2. Select `delegate_write`, check its `slot_write` support, refresh, and confirm
+   the choice remains. Change the root or program and confirm choices clear.
+3. Start analysis and confirm Analyze disables. Attempt another click and confirm
+   it does not start a second request. Review all four displayed sections.
+4. Cancel an active request and confirm the panel recovers. This active-request
+   cancellation differs from the automated pre-cancelled-run check.
+5. Switch or close a program during analysis, then reopen the panel and confirm
+   it remains usable. Check success and failure display in the actual CodeBrowser.
+
 Build the Java extension using a JDK supported by Ghidra:
 
 ```powershell
@@ -79,23 +193,47 @@ another checkout. Keep the extension and Python backend versions together.
 
 ## Ollama configuration
 
-Make the local Qwen model available as `ghidra-re` using your Ollama Modelfile, and
-start Ollama before analyzing. The service uses:
+Start Ollama before analyzing. The service uses:
 
 | Setting | Default |
 | --- | --- |
 | Endpoint | `http://localhost:11434/api/generate` |
-| Model | `ghidra-re` |
-| Model output | Four-section Markdown report |
+| Model | `qwen2.5-coder:7b-instruct` |
+| Model output | Four bounded JSON fields, displayed as four report sections |
 | Transport | Non-streaming |
 | Context window (`num_ctx`) | 16,384 tokens |
-| Maximum output (`num_predict`) | 1,024 tokens |
+| Maximum output (`num_predict`) | 1,536 tokens |
+| Temperature | 0 |
 | HTTP timeout | 480 seconds |
 
 Defaults are declared in `src/ghidra_ai/ai_service.py`. Python callers may configure
 `AIService(model=..., base_url=..., num_ctx=..., num_predict=..., timeout=...)`.
-Sampling settings are left to the model configuration. There are no automatic
-retries or additional model requests in normal mode.
+Set `GHIDRA_AI_MODEL` before starting PyGhidra to override the default model, or
+pass `model=...` explicitly in Python. Temperature is fixed at zero to reduce
+sampling variation; other sampling settings use the model configuration. Normal mode
+makes no transport retries or continuation requests. Responses marked by Ollama
+as reaching the output-token limit raise an error.
+
+The baseline model is the default after the local evaluation exposed unsupported
+CVE claims with the existing `ghidra-re` model. That model is still available:
+set `GHIDRA_AI_MODEL=ghidra-re` explicitly to evaluate it. No model is downloaded,
+renamed, overwritten or silently substituted during analysis. Changing the model
+or updating Python backend code requires restarting an already running PyGhidra
+session because imported modules remain cached. Install the default with
+`ollama pull qwen2.5-coder:7b-instruct` if it is not already present.
+
+Local evaluation has also produced false positives on guarded array accesses
+and missed unsafe behavior in an explicitly supplied helper with this baseline.
+Changing the default and enforcing the report contract do not resolve model
+accuracy. The live system suite deliberately retains these fixtures to expose
+such failures; review its recorded reports before a demo.
+
+The JSON contract limits classification to 240 characters, code isolation to
+700, root cause/impact to 650, and remediation to 450. The model generates its
+observations before its classification, while the UI retains its four-section
+presentation order. The parser enforces field types, completeness and lengths.
+Remediation is constrained to one prose paragraph without replacement functions
+or code fences; suggested changes and tests still require human review.
 
 `FunctionAnalyzer(program, max_prompt_chars=...)` defaults to a 30,000-character
 preflight. Oversized prompts shorten supporting code with an equal per-function
@@ -161,12 +299,18 @@ Source IDs are local to each prompt:
 | `Sn` | Selected supporting implementations and completeness metadata |
 | `Sn-STRn` | Supporting strings |
 
-The source catalog is retained for evaluation and traceability. The report parser
-checks for the four required headings and non-empty section content; it does not
-validate citations or establish that a reported claim is true. If an initial
-response has valid, non-empty sections but omits only trailing sections, the
-analyzer makes one continuation request and validates the combined report. Other
-malformed responses are rejected.
+The source catalog is retained for evaluation and traceability. Source checks
+reject CVE identifiers absent from supplied sources and reject CVSS scoring.
+For a potential finding, the request-specific schema constrains code isolation
+to one actual line from the supplied root or selected supporting implementation.
+The parser independently checks source membership; metadata and strings cannot
+substitute for implementation code. Reports without an
+established finding use `Not applicable.` for code isolation. Historical Markdown
+reports remain readable, but production generation uses the JSON schema.
+
+These checks establish structure and source membership, not the truth of a
+vulnerability claim. A valid code quotation may still be interpreted incorrectly;
+human review of types, bounds, guards and missing context remains necessary.
 
 ## Limitations and research mode
 
@@ -174,10 +318,10 @@ Decompiler output and recovered signatures can be incomplete. Indirect targets,
 conditional execution, runtime effects and unavailable implementations may remain
 unknown. Function/API names and strings alone do not establish intent. The model can
 still hallucinate. Large prompts can be slow, and output limits can produce an
-incomplete Markdown report. Human review remains necessary.
+incomplete response. Human review remains necessary.
 
 Normal `analyze(function, monitor, supporting_functions=None, verify=False)` makes
-one model request, with at most one continuation request for an incomplete report.
+one model request, with no automatic continuation.
 An experimental second-pass verifier is retained for capstone evaluation and is
 not exposed in the Java UI:
 
@@ -190,7 +334,7 @@ Research mode makes two requests against the same supplied sources, without extr
 extraction. It is disabled by default because evaluation did not improve semantic
 correctness and significantly increased latency. Failures return the original
 unverified draft with separate verification diagnostics. The experimental verifier
-uses the same four-section Markdown response format and remains available for
+uses the same bounded JSON response contract and source checks, and remains available for
 explicit research use.
 
 For explicit evaluation, inspect `analyzer.last_source_catalog`,
